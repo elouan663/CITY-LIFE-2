@@ -1,0 +1,397 @@
+// Réseau routier : tracés, profil en long, ponts, tunnels et terrassement.
+import { LAKE, coast, noise, naturalHeight, river, setCarve, smooth, waterAt } from './terrain';
+
+type P = [number, number];
+export type Kind = 'highway' | 'national' | 'secondary' | 'mountain' | 'dirt';
+export interface Segment {
+  road: number; kind: Kind; w: number;
+  a: [number, number, number]; b: [number, number, number];
+  bridge: boolean; tunnel: boolean; portal: boolean;
+  /** Normales aux extrémités (bords continus dans les virages). */
+  na?: [number, number]; nb?: [number, number];
+  approach?: boolean; // tranchée devant un tunnel
+}
+/** Emplacements réservés aux futurs quartiers. */
+export const ZONES = [
+  { name: 'Résidentiel', x: -550, z: -80, rx: 280, rz: 200 },
+  { name: 'Commerces', x: 550, z: -80, rx: 280, rz: 200 },
+  { name: 'Port et industrie', x: 900, z: 80, rx: 220, rz: 200 },
+  { name: 'Village', x: 700, z: -1200, rx: 180, rz: 180 },
+];
+
+export const segments: Segment[] = [];
+export const ROUNDABOUTS: { x: number; z: number; y: number }[] = [];
+const RING = 17, CELL = 64;
+const grid = new Map<string, Segment[]>();
+
+/** Segment le plus proche : distance, point projeté et hauteur. */
+export function nearest(x: number, z: number) {
+  let best: { d: number; x: number; z: number; y: number; s: Segment } | undefined;
+  const cx = Math.floor(x / CELL), cz = Math.floor(z / CELL);
+  for (let i = cx - 1; i <= cx + 1; i++)
+    for (let j = cz - 1; j <= cz + 1; j++)
+      for (const s of grid.get(`${i},${j}`) ?? []) {
+        const dx = s.b[0] - s.a[0], dz = s.b[2] - s.a[2];
+        const t = Math.max(0, Math.min(1, ((x - s.a[0]) * dx + (z - s.a[2]) * dz) / (dx * dx + dz * dz || 1)));
+        const px = s.a[0] + dx * t, pz = s.a[2] + dz * t, d = Math.hypot(x - px, z - pz);
+        if (!best || d - s.w / 2 < best.d - best.s.w / 2) best = { d, x: px, z: pz, y: s.a[1] + (s.b[1] - s.a[1]) * t, s };
+      }
+  return best;
+}
+function register(s: Segment) {
+  for (let i = Math.floor((Math.min(s.a[0], s.b[0]) - 40) / CELL); i <= Math.floor((Math.max(s.a[0], s.b[0]) + 40) / CELL); i++)
+    for (let j = Math.floor((Math.min(s.a[2], s.b[2]) - 40) / CELL); j <= Math.floor((Math.max(s.a[2], s.b[2]) + 40) / CELL); j++) {
+      const key = `${i},${j}`;
+      grid.get(key)?.push(s) ?? grid.set(key, [s]);
+    }
+}
+const surface = (x: number, z: number) => { const r = river(x, z); return r.d < 45 ? r.level : waterAt(x, z); };
+
+// ---- Recherche d'itinéraire (A*) sur le terrain ----
+const STEP = 24, X0 = -2400, Z0 = -5300, NX = 201, NZ = 276, SIZE = NX * NZ;
+const heights = new Float32Array(SIZE).fill(NaN), flags = new Uint8Array(SIZE); // 1 : interdit, 2 : eau
+const used = new Uint8Array(SIZE); // 1 : près d'une route, 2 : sur une route
+const px = (n: number) => X0 + (n % NX) * STEP, pz = (n: number) => Z0 + Math.floor(n / NX) * STEP;
+const node = ([x, z]: P) => Math.round((z - Z0) / STEP) * NX + Math.round((x - X0) / STEP);
+function height(n: number) {
+  if (Number.isNaN(heights[n])) {
+    const x = px(n), z = pz(n);
+    heights[n] = naturalHeight(x, z);
+    const lake = Math.hypot((x - LAKE.x) / LAKE.rx, (z - LAKE.z) / LAKE.rz) < 1.2;
+    flags[n] = coast(x, z) < 70 || lake || (Math.abs(x) < 180 && Math.abs(z) < 180) ? 1 : heights[n] < surface(x, z) + 0.5 ? 2 : 0;
+  }
+  return heights[n];
+}
+const MOVES = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1], [2, 1], [2, -1], [-2, 1], [-2, -1], [1, 2], [1, -2], [-1, 2], [-1, -2]];
+
+function route(from: number, to: number, grade: number, bend: number, shore: boolean) {
+  const cost = new Float32Array(SIZE).fill(Infinity), prev = new Int32Array(SIZE).fill(-1);
+  const heap: [number, number][] = [];
+  const push = (p: number, n: number) => {
+    let i = heap.push([p, n]) - 1;
+    while (i && heap[(i - 1) >> 1][0] > p) { heap[i] = heap[(i - 1) >> 1]; i = (i - 1) >> 1; }
+    heap[i] = [p, n];
+  };
+  const pop = () => {
+    const top = heap[0], last = heap.pop()!;
+    if (heap.length) {
+      let i = 0;
+      for (let c = 1; c < heap.length; c = 2 * i + 1) {
+        if (c + 1 < heap.length && heap[c + 1][0] < heap[c][0]) c++;
+        if (heap[c][0] >= last[0]) break;
+        heap[i] = heap[c]; i = c;
+      }
+      heap[i] = last;
+    }
+    return top[1];
+  };
+  cost[from] = 0; push(0, from);
+  const done = new Uint8Array(SIZE);
+  while (heap.length) {
+    const n = pop();
+    if (n === to) break;
+    if (done[n]) continue;
+    done[n] = 1;
+    for (const [dx, dz] of MOVES) {
+      const m = n + dz * NX + dx;
+      if (m < 0 || m >= SIZE || Math.abs((m % NX) - (n % NX)) > 2) continue;
+      const d = Math.hypot(dx, dz) * STEP, slope = Math.abs(height(m) - height(n)) / d;
+      if (flags[m] === 1 && m !== to) continue;
+      let f = 1 + 3 * (slope / grade) ** 2 + Math.max(0, slope - grade) * 400 + noise(px(m) / 170, pz(m) / 170) * bend;
+      if (flags[m] === 2) f += 25;
+      if (shore && coast(px(m), pz(m)) > 260) f += 1.5;
+      if (used[m] === 2) f *= 0.5; else if (used[m]) f *= 3.5; // réutiliser plutôt que longer
+      const c = cost[n] + d * f;
+      if (c < cost[m]) { cost[m] = c; prev[m] = n; push(c + Math.hypot(px(to) - px(m), pz(to) - pz(m)) * 0.8, m); }
+    }
+  }
+  const path = [to];
+  while (path[0] !== from && prev[path[0]] >= 0) path.unshift(prev[path[0]]);
+  return path;
+}
+
+/** Point de passage : le terrain le plus bas et praticable des environs (déterministe). */
+function snap([x, z]: P): P {
+  let best: P = [x, z], score = Infinity;
+  for (let dx = -144; dx <= 144; dx += STEP)
+    for (let dz = -144; dz <= 144; dz += STEP) {
+      const n = node([x + dx, z + dz]), h = height(n);
+      const v = h + Math.hypot(dx, dz) * 0.1 + (flags[n] || coast(px(n), pz(n)) < 130 ? 1e4 : 0);
+      if (v < score) { score = v; best = [px(n), pz(n)]; }
+    }
+  return best;
+}
+const catmull = (a: number, b: number, c: number, d: number, t: number) =>
+  0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t * t + (3 * b - a - 3 * c + d) * t * t * t);
+
+/** Construit un tronçon neuf : courbes, profil posé sur le sol, raccords. */
+function build(road: number, kind: Kind, w: number, raw: P[], grade: number) {
+  let pts = raw;
+  for (let k = 0; k < 3; k++)
+    pts = pts.map((p, i): P => i && i < pts.length - 1 ? [(pts[i - 1][0] + 2 * p[0] + pts[i + 1][0]) / 4, (pts[i - 1][1] + 2 * p[1] + pts[i + 1][1]) / 4] : p);
+  const c = pts.filter((_, i) => i % 3 === 0 && i < pts.length - 2).concat([pts[pts.length - 1]]);
+  const path: P[] = [];
+  for (let i = 0; i < c.length - 1; i++) {
+    const [p0, p1, p2, p3] = [c[Math.max(0, i - 1)], c[i], c[i + 1], c[Math.min(c.length - 1, i + 2)]];
+    const steps = Math.max(1, Math.ceil(Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) / 6));
+    for (let k = 0; k < steps; k++)
+      path.push([catmull(p0[0], p1[0], p2[0], p3[0], k / steps), catmull(p0[1], p1[1], p2[1], p3[1], k / steps)]);
+  }
+  path.push(c[c.length - 1]);
+  const N = path.length, ground = path.map(([x, z]) => naturalHeight(x, z));
+  const step = (i: number, j: number) => limit * Math.hypot(path[i][0] - path[j][0], path[i][1] - path[j][1]);
+  const soft = ground.map((_, i) => { const part = ground.slice(Math.max(0, i - 4), i + 5); return part.reduce((s, v) => s + v, 0) / part.length; });
+  const fwd = [...soft], back = [...soft], floor = path.map(([x, z], i) => ground[i] < surface(x, z) + 0.5 ? surface(x, z) + 2.5 : -99);
+  // Hauteur imposée tant que la chaussée chevauche une route existante, depuis chaque extrémité.
+  const pins: (number | undefined)[] = path.map(([x, z]) => {
+    const r = ROUNDABOUTS.find(o => Math.hypot(o.x - x, o.z - z) < RING + 12);
+    return r ? r.y : Math.abs(x) < 1 && Math.abs(z) < 180 ? 0 : undefined;
+  });
+  for (const [from, d] of [[0, 1], [N - 1, -1]])
+    for (let i = from; i >= 0 && i < N; i += d) {
+      const o = nearest(...path[i]);
+      if (!o || o.d > (w + o.s.w) / 2 + 3) break;
+      pins[i] ??= o.y;
+    }
+  let limit = grade, at = -1, run = 0;
+  for (let i = 0; i < N; i++) {
+    if (i) run += Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]);
+    if (pins[i] === undefined) continue;
+    if (at >= 0 && run > 1) limit = Math.max(limit, Math.abs(pins[i]! - pins[at]!) / run * 1.05);
+    at = i; run = 0;
+  }
+  const hi = pins.map(p => p ?? Infinity), lo = pins.map(p => p ?? -Infinity);
+  for (const [a, b, d] of [[1, N, 1], [N - 2, -1, -1]])
+    for (let i = a; i !== b; i += d) {
+      for (const v of [fwd, back].slice(d > 0 ? 0 : 1, d > 0 ? 1 : 2)) v[i] = Math.max(v[i - d] - step(i, i - d), Math.min(v[i - d] + step(i, i - d), v[i]));
+      hi[i] = Math.min(hi[i], hi[i - d] + step(i, i - d));
+      lo[i] = Math.max(lo[i], lo[i - d] - step(i, i - d));
+      floor[i] = Math.max(floor[i], floor[i - d] - step(i, i - d));
+    }
+  const y = path.map((_, i) => pins[i] ?? (lo[i] > hi[i] ? (lo[i] + hi[i]) / 2
+    : Math.min(hi[i], Math.max(lo[i], (fwd[i] + back[i]) / 2, floor[i]))));
+  const created: Segment[] = [];
+  for (let i = 0; i < N - 1; i++) {
+    const [ax, az] = path[i], [bx, bz] = path[i + 1];
+    const mx = (ax + bx) / 2, mz = (az + bz) / 2, my = (y[i] + y[i + 1]) / 2, g = naturalHeight(mx, mz);
+    created.push({ road, kind, w, a: [ax, y[i], az], b: [bx, y[i + 1], bz],
+      bridge: g < surface(mx, mz) + 0.3 || my - g > 10, tunnel: g - my > 15, portal: false });
+  }
+  created.forEach((s, i) => { s.portal = s.tunnel && !(created[i - 1]?.tunnel && created[i + 1]?.tunnel); });
+  for (const s of created) { segments.push(s); register(s); }
+  path.forEach(([x, z]) => {
+    for (let dx = -72; dx <= 72; dx += STEP)
+      for (let dz = -72; dz <= 72; dz += STEP) {
+        const n = node([x + dx, z + dz]), d = Math.hypot(px(n) - x, pz(n) - z);
+        used[n] = Math.max(used[n], d < 18 ? 2 : d < 75 ? 1 : 0);
+      }
+  });
+}
+
+const loop = Array.from({ length: 14 }, (_, i): P => {
+  let x = 1600 * Math.cos(i / 14 * Math.PI * 2), z = -2000 + 2450 * Math.sin(i / 14 * Math.PI * 2);
+  while (coast(x, z) < 200) { x *= 0.97; z = -2000 + (z + 2000) * 0.97; }
+  return [x, z];
+});
+const north: P = [0, -336], village: P = [696, -1152], east: P = [912, -192];
+for (const p of [north, village, east]) ROUNDABOUTS.push({ x: p[0], z: p[1], y: naturalHeight(...p) });
+const hub: P = [0, -1500], top: P = [0, -3900], west: P = [-900, -1900], fixed = [north, village, east];
+
+// [type, largeur, pente visée, sinuosité, points de passage]
+const NETWORK: [Kind, number, number, number, P[]][] = [
+  ['highway', 18, 0.06, 0.3, [hub, [850, -1750], [1100, -2650], [800, -3500], top, [-800, -3550], [-1100, -2700], west, hub]],
+  ['national', 10, 0.08, 0.8, [...loop, loop[0]]],
+  ['national', 10, 0.08, 0.7, [[0, -192], north, [-72, -700], [40, -1100], hub]],
+  ['national', 10, 0.08, 0.5, [[0, 192], [0, 370]]],
+  ['national', 10, 0.08, 0.8, [[-1450, -150], [-800, -260], north, [430, -360], east, [1420, -300]]],
+  ['secondary', 8, 0.09, 1, [east, [1000, -900], [850, -1750]]],
+  ['secondary', 8, 0.09, 1, [[-800, -260], [-950, -900], west]],
+  ['secondary', 8, 0.09, 1.2, [[40, -1100], village, [912, -900]]],
+  ['dirt', 5, 0.12, 2.5, [[-950, -900], [-500, -700], [-72, -700]]],
+  ['dirt', 5, 0.12, 2.5, [[430, -360], [480, -800], village]],
+  ['mountain', 7, 0.1, 0.8, [hub, [650, -2350], [350, -2850], [-150, -3000], [-350, -3450], top]],
+];
+
+NETWORK.forEach(([kind, w, grade, bend, way], road) => {
+  const points = way.map(p => fixed.includes(p) || Math.abs(p[0]) < 1 && Math.abs(p[1]) < 400 ? p : snap(p));
+  let full: number[] = [];
+  for (let i = 1; i < points.length; i++) full = full.concat(route(node(points[i - 1]), node(points[i]), grade, bend, road === 1).slice(full.length ? 1 : 0));
+  // Suppression des boucles et allers-retours de l'itinéraire.
+  for (let i = 0; i < full.length; i++)
+    for (let j = Math.min(full.length - 1, i + 40); j > i + 3; j--)
+      if (Math.abs((full[i] % NX) - (full[j] % NX)) <= 2 && Math.abs(Math.floor(full[i] / NX) - Math.floor(full[j] / NX)) <= 2) {
+        full.splice(i + 1, j - i - 1);
+        break;
+      }
+  // On ne construit que les parties neuves : le reste emprunte la route existante.
+  const fresh = (i: number) => used[full[i]] !== 2;
+  const runs: [number, number][] = [];
+  for (let i = 0; i < full.length; i++) {
+    if (!fresh(i)) continue;
+    let j = i;
+    while (j + 1 < full.length && fresh(j + 1)) j++;
+    runs.push([Math.max(0, i - 1), Math.min(full.length - 1, j + 1)]);
+    i = j;
+  }
+  const paths = runs.map(([a, b]) => full.slice(a, b + 1).map((n): P => [px(n), pz(n)]));
+  for (const path of paths) {
+    for (const i of [0, path.length - 1]) { const o = nearest(...path[i]); if (o && o.d < 45) path[i] = [o.x, o.z]; }
+    // Raccord droit entre la route et la rue de la ville.
+    if (path[0][0] === 0 && Math.abs(path[0][1]) === 192) path.unshift([0, Math.sign(path[0][1]) * 150], [0, Math.sign(path[0][1]) * 171]);
+    if (path.length > 1) build(road, kind, w, path, Math.max(grade + 0.03, 0.11));
+  }
+});
+
+// Ronds-points : on libère le centre et on pose l'anneau.
+for (let i = segments.length - 1; i >= 0; i--) {
+  const s = segments[i];
+  if (ROUNDABOUTS.some(r => Math.hypot((s.a[0] + s.b[0]) / 2 - r.x, (s.a[2] + s.b[2]) / 2 - r.z) < RING)) segments.splice(i, 1);
+}
+// Accès manquants aux ronds-points.
+for (const r of ROUNDABOUTS) {
+  const ends = segments.flatMap(s => [{ p: s.a, s }, { p: s.b, s }]);
+  const done: [number, number][] = [];
+  for (const { p, s } of ends) {
+    const d = Math.hypot(p[0] - r.x, p[2] - r.z);
+    if (d < RING - 3 || d > 60 || done.some(q => Math.hypot(q[0] - p[0], q[1] - p[2]) < 25)) continue;
+    done.push([p[0], p[2]]);
+    const n = Math.ceil((d - RING) / 6) || 1;
+    const at = (i: number): [number, number, number] => {
+      const k = 1 - (i / n) * (1 - RING / d);
+      return [r.x + (p[0] - r.x) * k, p[1] + (r.y - p[1]) * i / n, r.z + (p[2] - r.z) * k];
+    };
+    for (let i = 0; i < n; i++) segments.push({ ...s, a: i ? at(i) : p, b: at(i + 1), bridge: false, tunnel: false, portal: false });
+  }
+}
+grid.clear();
+for (const r of ROUNDABOUTS)
+  for (let i = 0; i < 24; i++) {
+    const p = (k: number): [number, number, number] => [r.x + Math.cos(-k / 24 * Math.PI * 2) * RING, r.y, r.z + Math.sin(-k / 24 * Math.PI * 2) * RING];
+    segments.push({ road: 20, kind: 'secondary', w: 7, a: p(i), b: p(i + 1), bridge: false, tunnel: false, portal: false });
+  }
+segments.forEach(register);
+
+const BIAS = 0.7; // équilibre entre remblais (ponts) et tranchées (tunnels)
+// Hauteurs : la pente maximale et l'égalité aux raccords sont des contraintes strictes.
+export const JUNCTIONS: { x: number; y: number; z: number; r: number }[] = [];
+{
+  interface V { x: number; z: number; y: number; w: number; fixed?: number; goal: number; floor: number; max: number; edges: [V, number][]; near: V[] }
+  const all = new Map<string, V>();
+  const vertex = (p: [number, number, number], s: Segment) => {
+    const key = `${Math.round(p[0] * 2)},${Math.round(p[2] * 2)}`;
+    let v = all.get(key);
+    if (!v) {
+      const ring = ROUNDABOUTS.find(r => Math.hypot(r.x - p[0], r.z - p[2]) < RING + 8);
+      const ground = naturalHeight(p[0], p[2]), water = surface(p[0], p[2]), wet = ground < water + 0.5;
+      v = { x: p[0], z: p[2], y: 0, w: s.w, goal: wet ? water + 2.5 : ground, floor: wet ? water + 2 : -1e9, max: 1, edges: [], near: [],
+        fixed: ring ? ring.y : Math.abs(p[0]) < 1 && Math.abs(p[2]) < 185 ? 0 : undefined };
+      all.set(key, v);
+    }
+    v.w = Math.max(v.w, s.w);
+    return v;
+  };
+  const edges = segments.map(s => [vertex(s.a, s), vertex(s.b, s)] as const);
+  const link = (a: V, b: V, cost: number) => { a.edges.push([b, cost]); b.edges.push([a, cost]); };
+  edges.forEach(([a, b], i) => {
+    const max = segments[i].kind === 'mountain' || segments[i].kind === 'dirt' ? 0.148 : 0.12;
+    a.max = Math.min(a.max, max); b.max = Math.min(b.max, max);
+    a.near.push(b); b.near.push(a);
+    link(a, b, max * Math.hypot(a.x - b.x, a.z - b.z));
+  });
+  // Chaussées qui se chevauchent : presque la même hauteur.
+  const cells = new Map<string, V[]>();
+  for (const v of all.values()) {
+    let ring = [v];
+    const chain = new Set(ring);
+    for (let hop = 0; hop < 6; hop++) ring = ring.flatMap(o => o.near).filter(o => !chain.has(o) && !!chain.add(o));
+    const cx = Math.floor(v.x / 26), cz = Math.floor(v.z / 26);
+    for (let i = -1; i <= 1; i++)
+      for (let j = -1; j <= 1; j++)
+        for (const o of cells.get(`${cx + i},${cz + j}`) ?? []) {
+          const d = Math.hypot(o.x - v.x, o.z - v.z);
+          if (d < (o.w + v.w) / 2 + 7 && !chain.has(o)) link(v, o, 0.01 + 0.012 * d);
+        }
+    const key = `${cx},${cz}`;
+    cells.get(key)?.push(v) ?? cells.set(key, [v]);
+  }
+  /** Plus courts chemins : la plus haute surface sous `start` qui respecte toutes les contraintes. */
+  const spread = (start: (v: V) => number) => {
+    const best = new Map<V, number>(), heap: [number, V][] = [];
+    const push = (d: number, v: V) => {
+      best.set(v, d);
+      let i = heap.push([d, v]) - 1;
+      while (i && heap[(i - 1) >> 1][0] > d) { heap[i] = heap[(i - 1) >> 1]; i = (i - 1) >> 1; }
+      heap[i] = [d, v];
+    };
+    for (const v of all.values()) push(start(v), v);
+    while (heap.length) {
+      const [d, v] = heap[0], last = heap.pop()!;
+      if (heap.length) {
+        let i = 0;
+        for (let c = 1; c < heap.length; c = 2 * i + 1) {
+          if (c + 1 < heap.length && heap[c + 1][0] < heap[c][0]) c++;
+          if (heap[c][0] >= last[0]) break;
+          heap[i] = heap[c]; i = c;
+        }
+        heap[i] = last;
+      }
+      if (d > best.get(v)!) continue;
+      for (const [o, cost] of v.edges) if (d + cost < best.get(o)!) push(d + cost, o);
+    }
+    return best;
+  };
+  // Les points fixes (ville, ronds-points) bornent les hauteurs souhaitées.
+  const top = spread(v => v.fixed ?? 1e6), bottom = spread(v => -(v.fixed ?? -1e6));
+  for (const v of all.values()) v.goal = v.fixed ?? Math.max(-bottom.get(v)!, Math.min(top.get(v)!, v.goal));
+  const hi = spread(v => v.goal), lo = spread(v => -v.goal), wet = spread(v => -v.floor);
+  // Un peu plus près de l'enveloppe haute en cas de conflit : moins de tranchées profondes.
+  for (const v of all.values()) v.y = v.fixed ?? Math.max(-wet.get(v)!, hi.get(v)! * BIAS - lo.get(v)! * (1 - BIAS));
+  segments.forEach((s, i) => {
+    const [a, b] = edges[i];
+    s.a = [a.x, a.y, a.z]; s.b = [b.x, b.y, b.z];
+    const mx = (a.x + b.x) / 2, mz = (a.z + b.z) / 2, my = (a.y + b.y) / 2, g = naturalHeight(mx, mz);
+    s.bridge = g < surface(mx, mz) + 0.3 || my - g > 20;
+    s.tunnel = g - my > 32;
+    // Direction lissée aux extrémités : la bande de chaque tronçon se raccorde au suivant.
+    const normal = (v: V): [number, number] => {
+      let dx = b.x - a.x, dz = b.z - a.z;
+      if (v.near.length === 2) {
+        const cx = v.near[1].x - v.near[0].x, cz = v.near[1].z - v.near[0].z;
+        const sign = Math.sign(cx * dx + cz * dz) || 1;
+        dx = cx * sign; dz = cz * sign;
+      }
+      const l = Math.hypot(dx, dz) || 1;
+      return [-dz / l, dx / l];
+    };
+    s.na = normal(a); s.nb = normal(b);
+  });
+  // Ponts et tunnels trop courts : remblai ou tranchée suffisent.
+  for (const key of ['bridge', 'tunnel'] as const)
+    for (let i = 0; i < segments.length;) {
+      let j = i;
+      while (j < segments.length && segments[j][key] && segments[j].road === segments[i].road) j++;
+      const run = segments.slice(i, j);
+      if (run.length && run.length < (key === "bridge" ? 5 : 14) && run.every(s => key === 'tunnel' || naturalHeight(s.a[0], s.a[2]) > surface(s.a[0], s.a[2]) + 0.5))
+        run.forEach(s => (s[key] = false));
+      i = Math.max(j, i + 1);
+    }
+  segments.forEach((s, i) => {
+    s.portal = s.tunnel && !(segments[i - 1]?.tunnel && segments[i + 1]?.tunnel);
+    if (s.portal) for (let k = -6; k <= 6; k++) { const o = segments[i + k]; if (o && !o.tunnel && o.road === s.road) o.approach = true; }
+  });
+  // Carrefours : embranchements et fins de tronçon posées sur une autre route.
+  for (const v of all.values()) {
+    if (v.fixed !== undefined || v.near.length === 2) continue;
+    if (JUNCTIONS.some(j => Math.hypot(j.x - v.x, j.z - v.z) < 14)) continue;
+    if (v.near.length > 2 || v.edges.length > v.near.length) JUNCTIONS.push({ x: v.x, y: v.y, z: v.z, r: v.w / 2 + 1.5 });
+  }
+}
+
+// Terrassement : sous plusieurs chaussées, la plus basse l'emporte (jamais d'enterrement).
+setCarve((x, z, h) => {
+  const r = nearest(x, z);
+  if (!r) return h;
+  if (r.s.tunnel || r.s.bridge) return h;
+  const flat = r.s.w / 2 + 6;
+  return h + (r.y - 0.15 - h) * (1 - smooth(flat, flat + 20, r.d));
+});
