@@ -9,6 +9,7 @@ import { heightAt, waterAt } from '../world/map/terrain';
 import { PerfMonitor } from './PerfMonitor';
 import { Player } from '../entities/Player';
 import { ThirdPersonCamera } from '../camera/ThirdPersonCamera';
+import { Minimap } from '../ui/Minimap';
 
 const STEP = 1 / 60;
 
@@ -25,6 +26,7 @@ export class Game {
   private sky: THREE.Object3D;
   private chunks: ChunkManager;
   private perf = new PerfMonitor();
+  private minimap = new Minimap();
   private hole: THREE.Vector2;
   private dry = new THREE.Vector3(2, 0.1, 10);
 
@@ -80,6 +82,7 @@ export class Game {
       this.hole.set(Math.round(p.x / 300) * 300, Math.round(p.z / 300) * 300);
       this.sky.position.copy(p);
       this.view.update(dt, p, model.rotation.y, moving, this.physics, collider);
+      this.minimap.update(p.x, p.z, this.view.yaw, model.rotation.y, dt);
       // Les ombres suivent le joueur : indispensable pour une grande carte.
       this.sun.position.set(p.x + 40, 60, p.z + 25);
       this.sun.target.position.copy(p);

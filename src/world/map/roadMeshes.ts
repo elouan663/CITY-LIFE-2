@@ -52,12 +52,14 @@ export function createRoadTile(x0: number, z0: number, size: number, physics: RA
   const group = new THREE.Group(), colliders: RAPIER.Collider[] = [], boxes: THREE.Matrix4[] = [];
   const v = { asphalt: [] as number[], dirt: [] as number[], paint: [] as number[], shoulder: [] as number[], yellow: [] as number[] };
 
+  // Tronçons proches de la tuile : le test de carrefour ne parcourt plus tout le réseau.
+  const around = segments.filter(o => Math.abs(o.a[0] - x0) < size / 2 + 15 && Math.abs(o.a[2] - z0) < size / 2 + 15);
   segments.forEach((s, i) => {
     const mx = (s.a[0] + s.b[0]) / 2, mz = (s.a[2] + s.b[2]) / 2, my = (s.a[1] + s.b[1]) / 2;
     if (!inside(mx, mz)) return;
     const lift = 0.04 + s.road * 0.003;
     ribbon(s.kind === 'dirt' ? v.dirt : v.asphalt, s, 0, s.w, lift);
-    const junction = JUNCTIONS.some(j => Math.hypot(j.x - mx, j.z - mz) < j.r + 1) || segments.some(o => o.road !== s.road && Math.abs(o.a[0] - mx) < 14 && Math.abs(o.a[2] - mz) < 14
+    const junction = JUNCTIONS.some(j => Math.hypot(j.x - mx, j.z - mz) < j.r + 1) || around.some(o => o.road !== s.road && Math.abs(o.a[0] - mx) < 14 && Math.abs(o.a[2] - mz) < 14
       && Math.hypot(o.a[0] - mx, o.a[2] - mz) < (o.w + s.w) / 2);
     if (s.kind !== 'dirt') {
       if (!s.bridge && !s.tunnel) ribbon(v.shoulder, s, 0, s.w + 2.4, lift - 0.03);

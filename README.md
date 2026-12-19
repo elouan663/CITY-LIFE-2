@@ -5,6 +5,7 @@ Prérequis : Node.js 22 LTS (ou 20.19+).
     npm install
     npm run dev     # lance le jeu
     npm run build   # vérifie le code et construit dist/
+    npm run bake    # recalcule le réseau routier et le fond de la mini-carte (lancé tout seul avant dev et build)
 
 ## Organisation
 - `src/core` : boucle de jeu, clavier, interface `System`
@@ -14,3 +15,28 @@ Prérequis : Node.js 22 LTS (ou 20.19+).
 
 Pour ajouter une voiture, un PNJ ou une mission : créer une classe qui implémente `System`, puis l'ajouter à `this.systems` dans `Game.ts`.
 Pour la grande carte : découper `city.ts` en quartiers chargés selon la position du joueur.
+
+## Réseau routier
+Le réseau (40,2 km : autoroute, nationales, routes de montagne, ponts, tunnels, ronds-points) est **calculé à l'avance** :
+
+- `src/world/map/roadGen.ts` : le générateur (tracés, pentes, ouvrages). Il n'est pas chargé par le jeu.
+- `src/world/map/roads.data.json` : son résultat, relu par `roads.ts` au démarrage (quelques millisecondes au lieu de plusieurs secondes). Ne pas le modifier à la main.
+- `src/world/map/roads.ts` : lecture des données, recherche du tronçon le plus proche et talus autour des routes (pentes de remblai et de déblai).
+- `src/world/map/roadIndex.ts` : index spatial et types.
+
+Pour changer le tracé, une pente ou un seuil de pont ou de tunnel : modifier `roadGen.ts`, puis lancer `npm run bake` (ou simplement `npm run dev` / `npm run build`, qui recalculent seulement si le générateur ou `terrain.ts` ont changé). `node scripts/bake-roads.mjs --check` vérifie que le fichier est à jour.
+Si `terrain.ts` change (relief, côte, rivière), le réseau est recalculé automatiquement au prochain `dev` ou `build`.
+
+## Mini-carte et zones
+La mini-carte (en bas à gauche, au-dessus de la barre des commandes) montre la vraie géographie de l'île : mer, lac, rivière, plages, forêts, herbe sèche, roche et neige, relief ombré, routes, autoroutes, ponts (liseré blanc), tunnels (pointillés), ville. Elle suit le joueur et tourne avec la caméra, comme dans GTA. Le nord est repéré par le « N ». Touche **M** : afficher ou masquer les zones.
+
+- `src/ui/Minimap.ts` : l'élément dans la page (cadre, taille, nom de la zone, coordonnées X / Z). `RANGE` règle la portée (m), `SHOW_COORDINATES` les coordonnées.
+- `src/ui/MinimapRenderer.ts` : le dessin (routes, ville, zones, flèche, nord, échelle). Couleurs et largeurs des routes en tête de fichier.
+- `src/world/map/minimapSampler.ts` + `scripts/bake-minimap.mjs` : calculent le fond de carte `island-map.png` (2 m par pixel) avec **les mêmes formules que le terrain du jeu** (`terrain.ts`, couleurs du sol de `ground.ts`, forêts de `tiles.ts`). Il est recalculé tout seul quand `terrain.ts` change. Si les règles de couleur de `ground.ts` changent, les répercuter dans `minimapSampler.ts`.
+- `src/world/map/zones.ts` : le système de zones (types, couleurs, formes, `zoneAt(x, z)`).
+- `src/world/map/zoneData.ts` : **c'est ici qu'on déclare les zones**, une instruction chacune :
+
+      defineZone({ id: 'port', name: 'Port de Saint-Elme', type: 'port', shape: rect(900, 80, 440, 400) });
+
+  Formes : `rect(x, z, largeur, profondeur)`, `ellipse(x, z, rx, rz)`, `polygon([[x, z], …])`. Types prévus : centre-ville, résidentiel, commercial, industriel, port, désert et collines, montagnes, forêt, côte, village (ajouter un type dans `ZONE_TYPES`). Option `color` pour une couleur propre, `status: 'planned'` pour un emplacement réservé (pointillés). Les quatre emplacements déjà réservés dans `roads.ts` y sont repris. x va vers l'est, z vers le sud.
+

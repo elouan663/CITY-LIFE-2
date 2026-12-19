@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { nearest } from './roads';
+import { nearest, nearTunnel } from './roads';
 import { farRoads } from './roadMeshes';
 import { SEA, LAKE, RIVER, coast, fbm, heightAt, isCliff, noise, smooth } from './terrain';
 
@@ -30,11 +30,16 @@ export function terrainGeometry(cx: number, cz: number, w: number, d: number, sx
   }
   g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   // Ouverture des entrées de tunnel : on retire les triangles qui barrent la route.
-  const index = Array.from(g.index!.array), kept: number[] = [];
+  // Test rapide d'abord : presque tous les triangles sont loin de tout tunnel.
+  const index = g.index!.array, kept: number[] = [];
   for (let i = 0; i < index.length; i += 3) {
-    const tri = index.slice(i, i + 3), ys = tri.map(k => p.getY(k));
-    const r = nearest(tri.reduce((s, k) => s + p.getX(k), 0) / 3, tri.reduce((s, k) => s + p.getZ(k), 0) / 3);
-    if (!(r && r.s.tunnel && r.d < r.s.w / 2 + 3 && Math.min(...ys) < r.y + 6 && Math.max(...ys) > r.y - 0.5)) kept.push(...tri);
+    const a = index[i], b = index[i + 1], c = index[i + 2];
+    const x = (p.getX(a) + p.getX(b) + p.getX(c)) / 3, z = (p.getZ(a) + p.getZ(b) + p.getZ(c)) / 3;
+    if (nearTunnel(x, z)) {
+      const r = nearest(x, z), lo = Math.min(p.getY(a), p.getY(b), p.getY(c)), hi = Math.max(p.getY(a), p.getY(b), p.getY(c));
+      if (r && r.s.tunnel && r.d < r.s.w / 2 + 3 && lo < r.y + 6 && hi > r.y - 0.5) continue;
+    }
+    kept.push(a, b, c);
   }
   g.setIndex(kept);
   return g;

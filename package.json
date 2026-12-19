@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "scripts": { "dev": "vite --open", "build": "tsc && vite build", "preview": "vite preview" },
+  "scripts": { "bake": "node scripts/bake-roads.mjs && node scripts/bake-minimap.mjs", "predev": "npm run bake", "dev": "vite --open", "prebuild": "npm run bake", "build": "tsc && vite build", "preview": "vite preview" },
   "dependencies": { "@dimforge/rapier3d-compat": "0.19.0", "three": "0.180.0" },
   "devDependencies": { "@types/three": "0.180.0", "typescript": "5.9.3", "vite": "7.1.12" }
 }
