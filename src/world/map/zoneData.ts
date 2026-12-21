@@ -1,6 +1,6 @@
 // LES ZONES DE L'ÎLE : c'est ici qu'on les déclare (voir zones.ts pour le détail des options).
 // Chaque zone apparaît aussitôt sur la mini-carte : teinte, contour, nom, et nom affiché sous la carte
-// quand le joueur y entre. La touche M affiche ou masque les zones sur la mini-carte.
+// quand le joueur y entre. La touche N affiche ou masque les zones sur la mini-carte ; la grande carte (touche M) les montre toujours.
 //
 // Les coordonnées sont celles du jeu : x vers l'est, z vers le sud (le nord est donc vers les z négatifs).
 // Astuce : la mini-carte affiche la position X / Z du joueur, et ?x=…&z=… dans l'URL téléporte à un endroit.

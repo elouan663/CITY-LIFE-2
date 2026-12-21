@@ -3,71 +3,10 @@
 //
 // La carte est tournée pour que la direction de la caméra soit toujours vers le haut (comme dans GTA).
 // Repère du jeu : x vers l'est, z vers le sud ; le nord est donc vers les z négatifs.
-import { segments, type Kind, type Segment } from '../world/map/roads';
-import { zones, zoneOutline, type Zone } from '../world/map/zones';
+// Le fond, la ville, les routes et les zones sont dessinés par MapPainter, comme sur la grande carte.
+import { DEEP_SEA, MapPainter, type Bounds, type MapMeta } from './MapPainter';
 
-/** Position de l'image du fond dans le monde (island-map.json). */
-export interface MapMeta { x0: number; z0: number; mpp: number; w: number; h: number }
-
-const DEEP_SEA = '#15394d'; // couleur du large, au-delà de l'image (même teinte que le bas de la palette)
-
-/** Largeur réelle des routes (m), couleur de la chaussée et du liseré. Du plus modeste au plus important. */
-const ROADS: Record<Kind, { width: number; fill: string; casing: string }> = {
-  dirt: { width: 5, fill: '#cdbf96', casing: '#3b3427' },
-  mountain: { width: 7, fill: '#e2d8b8', casing: '#3b3427' },
-  secondary: { width: 8, fill: '#e6e9ec', casing: '#272d36' },
-  national: { width: 10, fill: '#ffffff', casing: '#232932' },
-  highway: { width: 18, fill: '#ffc83d', casing: '#4d3b0e' },
-};
-const KINDS = Object.keys(ROADS) as Kind[];
-type Structure = 'open' | 'bridge' | 'tunnel';
-const STRUCTURES: Structure[] = ['tunnel', 'open', 'bridge'];
-
-/**
- * La ville d'origine (city.ts) : sa rue et ses 16 immeubles ne sont pas dans les données des routes.
- * Mêmes valeurs que city.ts (rue de 12 m le long de x = 0 sur ±150 m ; immeubles de 11 × 15 m de part et d'autre).
- */
-const CITY_STREET: Segment[] = [-150, -90, -30, 30, 90].map(z => ({
-  road: -1, kind: 'national', w: 12, a: [0, 0, z], b: [0, 0, z + 60], bridge: false, tunnel: false, portal: false,
-}));
-const CITY_BUILDINGS = Array.from({ length: 16 }, (_, i) => ({ x: (i % 2 ? 1 : -1) * 18, z: -70 + Math.floor(i / 2) * 20, w: 11, d: 15 }));
-
-const CHUNK = 256; // les routes sont découpées en carrés de 256 m, dessinés seulement s'ils sont à l'écran
-
-/** Routes prêtes à dessiner : un tracé (Path2D) par carré, type de route et type d'ouvrage, construit à la demande. */
-class RoadLayer {
-  private buckets = new Map<number, Segment[]>();
-  private built = new Map<number, Map<string, Path2D>>();
-
-  constructor(all: readonly Segment[]) {
-    for (const s of all) {
-      const key = this.key(Math.floor((s.a[0] + s.b[0]) / 2 / CHUNK), Math.floor((s.a[2] + s.b[2]) / 2 / CHUNK));
-      const list = this.buckets.get(key);
-      if (list) list.push(s); else this.buckets.set(key, [s]);
-    }
-  }
-  private key(i: number, j: number) { return (i + 512) * 1024 + (j + 512); }
-
-  paths(i: number, j: number) {
-    const key = this.key(i, j);
-    let paths = this.built.get(key);
-    if (paths) return paths;
-    paths = new Map<string, Path2D>();
-    const ends = new Map<string, [number, number]>();
-    for (const s of this.buckets.get(key) ?? []) {
-      const style = `${s.kind}|${s.tunnel ? 'tunnel' : s.bridge ? 'bridge' : 'open'}`;
-      let path = paths.get(style);
-      if (!path) paths.set(style, path = new Path2D());
-      const end = ends.get(style);
-      // Tronçons consécutifs : un seul trait continu (indispensable pour les pointillés des tunnels).
-      if (!end || end[0] !== s.a[0] || end[1] !== s.a[2]) path.moveTo(s.a[0], s.a[2]);
-      path.lineTo(s.b[0], s.b[2]);
-      ends.set(style, [s.b[0], s.b[2]]);
-    }
-    this.built.set(key, paths);
-    return paths;
-  }
-}
+export type { MapMeta } from './MapPainter';
 
 export interface MinimapView {
   /** Côté du carré à dessiner, en pixels. */
@@ -84,15 +23,14 @@ export interface MinimapView {
 }
 
 export class MinimapRenderer {
-  private roads = new RoadLayer([...segments, ...CITY_STREET]);
-  private buildings = (() => { const p = new Path2D(); for (const b of CITY_BUILDINGS) p.rect(b.x - b.w / 2, b.z - b.d / 2, b.w, b.d); return p; })();
-  private zonePaths = new Map<Zone, Path2D>();
-  image: CanvasImageSource | undefined;
+  private painter: MapPainter;
 
-  constructor(private ctx: CanvasRenderingContext2D, private meta: MapMeta) {}
+  constructor(private ctx: CanvasRenderingContext2D, meta: MapMeta) { this.painter = new MapPainter(meta); }
+  get image() { return this.painter.image; }
+  set image(img: CanvasImageSource | undefined) { this.painter.image = img; }
 
   draw(v: MinimapView) {
-    const { ctx } = this, S = v.size, scale = S / (2 * v.range); // pixels par mètre
+    const { ctx, painter } = this, S = v.size, scale = S / (2 * v.range); // pixels par mètre
     const cos = Math.cos(v.yaw), sin = Math.sin(v.yaw);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
@@ -102,108 +40,30 @@ export class MinimapRenderer {
     // Monde -> écran : rotation de la caméra, échelle, joueur au centre.
     const a = scale * cos, b = scale * sin, c = -scale * sin, d = scale * cos;
     ctx.setTransform(a, b, c, d, S / 2 - (a * v.x + c * v.z), S / 2 - (b * v.x + d * v.z));
-    if (this.image) {
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      const m = this.meta;
-      ctx.drawImage(this.image, m.x0, m.z0, m.w * m.mpp, m.h * m.mpp);
-    }
-    if (v.zones) this.drawZones(v, scale);
-    this.drawBuildings(scale);
-    this.drawRoads(v, scale);
-    if (v.zones) this.drawZoneOutlines(v, scale);
+    const reach = v.range * Math.SQRT2 + 40, r = v.range * Math.SQRT2;
+    const roads: Bounds = { minX: v.x - reach, maxX: v.x + reach, minZ: v.z - reach, maxZ: v.z + reach };
+    const zoneArea: Bounds = { minX: v.x - r, maxX: v.x + r, minZ: v.z - r, maxZ: v.z + r };
+    painter.base(ctx);
+    if (v.zones) painter.drawZoneFills(ctx, zoneArea);
+    painter.buildings(ctx, scale);
+    painter.drawRoads(ctx, roads, scale);
+    if (v.zones) painter.drawZoneOutlines(ctx, zoneArea, scale);
 
     // Ce qui suit est dessiné à l'écran, sans rotation.
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    if (v.zones) this.drawZoneNames(v, scale, cos, sin);
+    if (v.zones) this.drawZoneNames(v, zoneArea, scale, cos, sin);
     this.drawCone(S);
     this.drawPlayer(S, Math.PI - v.facing + v.yaw);
     this.drawScale(S, scale);
     this.drawNorth(S, v.yaw);
   }
 
-  private drawBuildings(scale: number) {
-    const { ctx } = this;
-    ctx.fillStyle = '#b4b6b8'; ctx.fill(this.buildings);
-    ctx.strokeStyle = '#6a6f75'; ctx.lineWidth = 1.2 / scale; ctx.lineJoin = 'miter'; ctx.stroke(this.buildings);
-  }
-
-  // ---- Routes : liserés d'abord, puis chaussées, pour que les carrefours se fondent ----
-  private drawRoads(v: MinimapView, scale: number) {
-    const { ctx } = this, reach = v.range * Math.SQRT2 + 40;
-    const i0 = Math.floor((v.x - reach) / CHUNK), i1 = Math.floor((v.x + reach) / CHUNK);
-    const j0 = Math.floor((v.z - reach) / CHUNK), j1 = Math.floor((v.z + reach) / CHUNK);
-    const visible: Map<string, Path2D>[] = [];
-    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) visible.push(this.roads.paths(i, j));
-    const px = 1 / scale; // un pixel d'écran, en mètres
-    const width = (kind: Kind) => Math.max(ROADS[kind].width, 3.2 * px);
-    const stroke = (kind: Kind, structure: Structure, line: number, color: string, dash?: number[]) => {
-      ctx.lineWidth = line; ctx.strokeStyle = color; ctx.setLineDash(dash ?? []);
-      for (const paths of visible) { const p = paths.get(`${kind}|${structure}`); if (p) ctx.stroke(p); }
-    };
-    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-
-    // Tunnels : sous les autres routes, traits en pointillés, plus discrets.
-    ctx.globalAlpha = 0.85;
-    for (const kind of KINDS) stroke(kind, 'tunnel', width(kind) + 3 * px, 'rgba(14,20,28,0.55)');
-    for (const kind of KINDS) stroke(kind, 'tunnel', width(kind) * 0.6, ROADS[kind].fill, [10 * px, 7 * px]);
-    ctx.globalAlpha = 1;
-    // Liserés : sombre pour les routes, blanc pour les ponts (ils ressortent comme un surplomb).
-    for (const kind of KINDS) stroke(kind, 'open', width(kind) + 3 * px, ROADS[kind].casing);
-    for (const kind of KINDS) stroke(kind, 'bridge', width(kind) + 4.5 * px, '#ffffff');
-    for (const kind of KINDS) stroke(kind, 'bridge', width(kind) + 1.5 * px, ROADS[kind].casing);
-    // Chaussées.
-    for (const kind of KINDS) stroke(kind, 'open', width(kind), ROADS[kind].fill, kind === 'dirt' ? [9 * px, 5 * px] : undefined);
-    for (const kind of KINDS) stroke(kind, 'bridge', width(kind), ROADS[kind].fill);
-    ctx.setLineDash([]);
-  }
-
-  // ---- Zones ----
-  private pathOf(zone: Zone) {
-    let path = this.zonePaths.get(zone);
-    if (!path) {
-      path = new Path2D();
-      zoneOutline(zone).forEach(([x, z], i) => (i ? path!.lineTo(x, z) : path!.moveTo(x, z)));
-      path.closePath();
-      this.zonePaths.set(zone, path);
-    }
-    return path;
-  }
-  private zoneVisible(zone: Zone, v: MinimapView) {
-    const r = v.range * Math.SQRT2, b = zone.bounds;
-    return b.maxX > v.x - r && b.minX < v.x + r && b.maxZ > v.z - r && b.minZ < v.z + r;
-  }
-  private drawZones(v: MinimapView, _scale: number) {
-    const { ctx } = this;
-    for (const zone of zones) {
-      if (!this.zoneVisible(zone, v)) continue;
-      ctx.globalAlpha = zone.status === 'planned' ? 0.12 : 0.2;
-      ctx.fillStyle = zone.color;
-      ctx.fill(this.pathOf(zone));
-    }
-    ctx.globalAlpha = 1;
-  }
-  private drawZoneOutlines(v: MinimapView, scale: number) {
-    const { ctx } = this, px = 1 / scale;
-    ctx.lineJoin = 'round';
-    for (const zone of zones) {
-      if (!this.zoneVisible(zone, v)) continue;
-      ctx.strokeStyle = zone.color;
-      ctx.lineWidth = 2 * px;
-      ctx.globalAlpha = 0.9;
-      ctx.setLineDash(zone.status === 'planned' ? [7 * px, 5 * px] : []);
-      ctx.stroke(this.pathOf(zone));
-    }
-    ctx.setLineDash([]);
-    ctx.globalAlpha = 1;
-  }
-  private drawZoneNames(v: MinimapView, scale: number, cos: number, sin: number) {
+  private drawZoneNames(v: MinimapView, area: Bounds, scale: number, cos: number, sin: number) {
     const { ctx } = this, S = v.size;
     ctx.font = `700 ${Math.round(S * 0.048)}px system-ui, sans-serif`;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round'; ctx.lineWidth = S * 0.012;
-    for (const zone of zones) {
-      if (!this.zoneVisible(zone, v)) continue;
+    for (const zone of this.painter.visibleZones(area)) {
       const dx = (zone.bounds.minX + zone.bounds.maxX) / 2 - v.x, dz = (zone.bounds.minZ + zone.bounds.maxZ) / 2 - v.z;
       const sx = S / 2 + scale * (dx * cos - dz * sin), sy = S / 2 + scale * (dx * sin + dz * cos), m = S * 0.07;
       if (sx < m || sx > S - m || sy < m || sy > S - m) continue;

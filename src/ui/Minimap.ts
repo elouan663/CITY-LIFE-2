@@ -1,10 +1,9 @@
 // Mini-carte en bas à gauche, inspirée de GTA 5 : fond = la vraie carte de l'île, qui suit le joueur et tourne
 // avec la caméra. Le dessin est dans MinimapRenderer.ts, les zones dans world/map/zones.ts et zoneData.ts.
 //
-// Touche M : afficher / masquer les zones sur la carte.
-import { MinimapRenderer, type MapMeta } from './MinimapRenderer';
-import mapUrl from '../world/map/island-map.png';
-import mapMeta from '../world/map/island-map.json';
+// Touche N : afficher / masquer les zones sur la mini-carte (la touche M ouvre la grande carte, voir BigMap.ts).
+import { MinimapRenderer } from './MinimapRenderer';
+import { mapMeta, whenMapImage } from './mapImage';
 import '../world/map/zoneData'; // déclare les zones
 import { onZonesChange, zoneAt } from '../world/map/zones';
 
@@ -59,15 +58,13 @@ export class Minimap {
     if (SHOW_COORDINATES) this.root.append(this.coordsEl);
     document.body.appendChild(this.root);
 
-    this.renderer = new MinimapRenderer(this.canvas.getContext('2d')!, mapMeta as MapMeta);
-    const img = new Image();
-    img.decoding = 'async';
-    img.onload = () => { this.renderer.image = img; this.dirty = true; };
-    img.src = mapUrl;
+    this.renderer = new MinimapRenderer(this.canvas.getContext('2d')!, mapMeta);
+    whenMapImage(img => { this.renderer.image = img; this.dirty = true; });
 
     onZonesChange(() => { this.dirty = true; this.shownZone = ''; });
     addEventListener('keydown', e => {
-      if (e.code !== 'KeyM' || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      // Caractère tapé (et non position physique) : valable en AZERTY comme en QWERTY.
+      if (typeof e.key !== 'string' || e.key.toLowerCase() !== 'n' || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
       this.showZones = !this.showZones;
       this.dirty = true;
     });
@@ -87,6 +84,9 @@ export class Minimap {
     this.root.style.bottom = `${(hud ? hud.offsetHeight + 16 + 10 : 16)}px`;
     this.dirty = true;
   }
+
+  /** Force un redessin (à la fermeture de la grande carte, par exemple). */
+  refresh() { this.dirty = true; }
 
   /**
    * À appeler à chaque image.

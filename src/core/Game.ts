@@ -9,6 +9,7 @@ import { heightAt, waterAt } from '../world/map/terrain';
 import { PerfMonitor } from './PerfMonitor';
 import { Player } from '../entities/Player';
 import { ThirdPersonCamera } from '../camera/ThirdPersonCamera';
+import { BigMap } from '../ui/BigMap';
 import { Minimap } from '../ui/Minimap';
 
 const STEP = 1 / 60;
@@ -27,6 +28,9 @@ export class Game {
   private chunks: ChunkManager;
   private perf = new PerfMonitor();
   private minimap = new Minimap();
+  /** Grande carte (touche M) : le jeu est en pause pendant qu'elle est ouverte. */
+  private bigMap = new BigMap({ onToggle: open => this.setPaused(open) });
+  private paused = false;
   private hole: THREE.Vector2;
   private dry = new THREE.Vector3(2, 0.1, 10);
 
@@ -62,9 +66,21 @@ export class Game {
     });
   }
 
+  private setPaused(paused: boolean) {
+    this.paused = paused;
+    if (!paused) { this.accumulator = 0; this.minimap.refresh(); } // reprise sans rattrapage du temps passé
+  }
+
   start() {
     this.renderer.setAnimationLoop(() => {
       const dt = Math.min(this.clock.getDelta(), 0.1);
+      if (this.paused) {
+        // Grande carte ouverte : ni simulation, ni physique, ni déplacement (la position du joueur est conservée).
+        const pos = this.player.model.position;
+        this.bigMap.update(dt, pos.x, pos.z, this.player.model.rotation.y);
+        this.renderer.render(this.scene, this.view.camera);
+        return;
+      }
       this.accumulator += dt;
       while (this.accumulator >= STEP) {
         for (const s of this.systems) s.update(STEP);
@@ -83,6 +99,7 @@ export class Game {
       this.sky.position.copy(p);
       this.view.update(dt, p, model.rotation.y, moving, this.physics, collider);
       this.minimap.update(p.x, p.z, this.view.yaw, model.rotation.y, dt);
+      this.bigMap.update(dt, p.x, p.z, model.rotation.y);
       // Les ombres suivent le joueur : indispensable pour une grande carte.
       this.sun.position.set(p.x + 40, 60, p.z + 25);
       this.sun.target.position.copy(p);

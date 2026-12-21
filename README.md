@@ -28,7 +28,7 @@ Pour changer le tracé, une pente ou un seuil de pont ou de tunnel : modifier `r
 Si `terrain.ts` change (relief, côte, rivière), le réseau est recalculé automatiquement au prochain `dev` ou `build`.
 
 ## Mini-carte et zones
-La mini-carte (en bas à gauche, au-dessus de la barre des commandes) montre la vraie géographie de l'île : mer, lac, rivière, plages, forêts, herbe sèche, roche et neige, relief ombré, routes, autoroutes, ponts (liseré blanc), tunnels (pointillés), ville. Elle suit le joueur et tourne avec la caméra, comme dans GTA. Le nord est repéré par le « N ». Touche **M** : afficher ou masquer les zones.
+La mini-carte (en bas à gauche, au-dessus de la barre des commandes) montre la vraie géographie de l'île : mer, lac, rivière, plages, forêts, herbe sèche, roche et neige, relief ombré, routes, autoroutes, ponts (liseré blanc), tunnels (pointillés), ville. Elle suit le joueur et tourne avec la caméra, comme dans GTA. Le nord est repéré par le « N ». Touche **N** : afficher ou masquer les zones sur la mini-carte.
 
 - `src/ui/Minimap.ts` : l'élément dans la page (cadre, taille, nom de la zone, coordonnées X / Z). `RANGE` règle la portée (m), `SHOW_COORDINATES` les coordonnées.
 - `src/ui/MinimapRenderer.ts` : le dessin (routes, ville, zones, flèche, nord, échelle). Couleurs et largeurs des routes en tête de fichier.
@@ -39,4 +39,12 @@ La mini-carte (en bas à gauche, au-dessus de la barre des commandes) montre la 
       defineZone({ id: 'port', name: 'Port de Saint-Elme', type: 'port', shape: rect(900, 80, 440, 400) });
 
   Formes : `rect(x, z, largeur, profondeur)`, `ellipse(x, z, rx, rz)`, `polygon([[x, z], …])`. Types prévus : centre-ville, résidentiel, commercial, industriel, port, désert et collines, montagnes, forêt, côte, village (ajouter un type dans `ZONE_TYPES`). Option `color` pour une couleur propre, `status: 'planned'` pour un emplacement réservé (pointillés). Les quatre emplacements déjà réservés dans `roads.ts` y sont repris. x va vers l'est, z vers le sud.
+
+## Grande carte (touche M)
+**M** ouvre et ferme une grande carte (88 % de l'écran) qui montre toute l'île : mêmes données et même dessin que la mini-carte (fond `island-map.png`, routes, ponts, tunnels, lacs, rivière, plages, zones). Molette : zoom (ancré sur le curseur) ; clic gauche maintenu : déplacer ; `+` / `−` : zoom ; **Échap** ou M : fermer ; bouton « Ma position » pour recentrer. Le curseur affiche ses coordonnées X / Z et la zone survolée. Pendant que la carte est ouverte, le jeu est en pause (le personnage ne bouge pas et sa position est conservée) ; la mini-carte reste en place derrière et revient à la fermeture.
+
+- `src/ui/BigMap.ts` : l'interface (ouverture animée, zoom, déplacement, pause via `onToggle`).
+- `src/ui/BigMapRenderer.ts` : le dessin propre à la grande carte (joueur, noms de zones, échelle, boussole).
+- `src/ui/MapPainter.ts` : le dessin commun aux deux cartes (fond, ville, zones, routes) ; `src/ui/mapImage.ts` : chargement unique de l'image de fond.
+- Les touches M et N lisent le caractère tapé (valable en AZERTY et en QWERTY) ; le jeu, lui, utilise les positions physiques des touches (ZQSD / WASD, Maj, Espace).
 
