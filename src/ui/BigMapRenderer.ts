@@ -1,7 +1,9 @@
 // Dessin de la grande carte (nord en haut). Comme MinimapRenderer, il ne dépend pas de la page.
 // Le fond, les routes, la ville et les zones viennent de MapPainter : ce sont exactement les mêmes données
 // que sur la mini-carte. S'y ajoutent la position du joueur, le nom des zones, l'échelle et la boussole.
+import type { Route } from '../world/map/roadGraph';
 import { DEEP_SEA, MapPainter, type Bounds, type MapMeta } from './MapPainter';
+import { MARKER_COLOR, drawPin } from './gpsDraw';
 
 export interface BigMapView {
   /** Taille de la zone de dessin en pixels CSS, et densité de pixels de l'écran. */
@@ -13,6 +15,10 @@ export interface BigMapState {
   player: { x: number; z: number; facing: number };
   /** Temps en secondes, pour la pulsation autour du joueur. */
   time: number;
+  /** GPS : destination, trajet (s'il existe) et progression (0 → 1) de l'animation de pose de l'épingle. */
+  waypoint: { x: number; z: number } | null;
+  route: Route | null;
+  pin: number;
 }
 
 export const worldToScreen = (v: BigMapView, x: number, z: number): [number, number] =>
@@ -40,6 +46,7 @@ export class BigMapRenderer {
     painter.drawZoneFills(ctx, bounds);
     if (s > 0.22) painter.buildings(ctx, ds);
     painter.drawRoads(ctx, bounds, ds, dpr);
+    if (st.route) painter.drawRoute(ctx, st.route, ds, 4.5 * dpr);
     painter.drawZoneOutlines(ctx, bounds, ds);
 
     // Écran (pixels CSS)
@@ -47,6 +54,7 @@ export class BigMapRenderer {
     if (!painter.image) this.text('Chargement de la carte…', v.width / 2, v.height / 2, 14, '#c9d6e4', 'center');
     this.drawZoneNames(v, bounds);
     this.drawPlayer(v, st);
+    this.drawWaypoint(v, st);
     this.drawScale(v);
     this.drawCompass();
   }
@@ -84,6 +92,20 @@ export class BigMapRenderer {
     ctx.lineWidth = 2; ctx.lineJoin = 'round'; ctx.strokeStyle = '#fff'; ctx.stroke();
     ctx.restore();
     this.text('VOUS', x, y + 24, 10, '#cfe8ff', 'center', 800);
+  }
+
+  /** Épingle violette : elle tombe sur la destination en rebondissant, avec une onde au sol. */
+  private drawWaypoint(v: BigMapView, st: BigMapState) {
+    if (!st.waypoint) return;
+    const { ctx } = this, [x, y] = worldToScreen(v, st.waypoint.x, st.waypoint.z), t = Math.min(1, st.pin);
+    const fall = t < 0.55 ? (1 - t / 0.55) ** 2 * 60 : Math.sin((t - 0.55) / 0.45 * Math.PI) * 7; // chute puis petit rebond
+    ctx.beginPath(); ctx.ellipse(x, y, 9, 4, 0, 0, Math.PI * 2); ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fill();
+    if (t < 1) { // onde qui s'étend à l'arrivée au sol
+      const k = Math.max(0, (t - 0.5) / 0.5);
+      ctx.beginPath(); ctx.arc(x, y, 8 + k * 34, 0, Math.PI * 2);
+      ctx.strokeStyle = MARKER_COLOR; ctx.globalAlpha = 0.7 * (1 - k); ctx.lineWidth = 3; ctx.stroke(); ctx.globalAlpha = 1;
+    }
+    drawPin(ctx, x, y - fall, 34);
   }
 
   private drawScale(v: BigMapView) {

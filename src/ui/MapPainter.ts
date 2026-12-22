@@ -6,6 +6,8 @@
 import { segments, type Kind, type Segment } from '../world/map/roads';
 import { zones, zoneOutline, type Zone } from '../world/map/zones';
 import { CITY_BUILDINGS, CITY_STREET } from '../world/map/cityLayout';
+import type { Route } from '../world/map/roadGraph';
+import { ROUTE_COLOR } from './gpsDraw';
 
 /** Position de l'image du fond dans le monde (island-map.json). */
 export interface MapMeta { x0: number; z0: number; mpp: number; w: number; h: number }
@@ -76,6 +78,7 @@ export class MapPainter {
   private roads = new RoadLayer([...segments, ...CITY_STREET]);
   private buildingsPath = (() => { const p = new Path2D(); for (const b of CITY_BUILDINGS) p.rect(b.x - b.w / 2, b.z - b.d / 2, b.w, b.d); return p; })();
   private zonePaths = new Map<Zone, Path2D>();
+  private routePaths = new WeakMap<Route, { road: Path2D; walk: Path2D }>();
 
   constructor(readonly meta: MapMeta) {}
 
@@ -158,5 +161,32 @@ export class MapPainter {
       ctx.stroke(this.pathOf(zone));
     }
     ctx.setLineDash([]); ctx.globalAlpha = 1;
+  }
+
+  // ---- Trajet GPS ----
+  /**
+   * Trajet : trait plein violet sur les routes, pointillés pour les passages à pied.
+   * @param scale pixels d'écran par mètre ; @param linePx épaisseur du trait à l'écran, en pixels
+   */
+  drawRoute(ctx: CanvasRenderingContext2D, route: Route, scale: number, linePx: number) {
+    let paths = this.routePaths.get(route);
+    if (!paths) {
+      paths = { road: new Path2D(), walk: new Path2D() };
+      for (const leg of route.legs) {
+        const target = leg.kind === 'road' ? paths.road : paths.walk;
+        target.moveTo(leg.points[0], leg.points[1]);
+        for (let i = 2; i < leg.points.length; i += 2) target.lineTo(leg.points[i], leg.points[i + 1]);
+      }
+      this.routePaths.set(route, paths);
+    }
+    const px = 1 / scale;
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.setLineDash([]);
+    ctx.strokeStyle = 'rgba(20,8,40,0.9)'; ctx.lineWidth = (linePx + 3) * px; ctx.stroke(paths.road);
+    ctx.setLineDash([0.1 * px, linePx * 2.2 * px]); ctx.stroke(paths.walk);
+    ctx.setLineDash([]);
+    ctx.strokeStyle = ROUTE_COLOR; ctx.lineWidth = linePx * px; ctx.stroke(paths.road);
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = linePx * 0.7 * px; ctx.setLineDash([0.1 * px, linePx * 2.2 * px]); ctx.stroke(paths.walk);
+    ctx.setLineDash([]);
   }
 }

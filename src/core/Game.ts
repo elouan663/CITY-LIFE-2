@@ -11,6 +11,7 @@ import { Player } from '../entities/Player';
 import { ThirdPersonCamera } from '../camera/ThirdPersonCamera';
 import { BigMap } from '../ui/BigMap';
 import { Minimap } from '../ui/Minimap';
+import { Navigation } from '../world/map/navigation';
 
 const STEP = 1 / 60;
 
@@ -27,9 +28,11 @@ export class Game {
   private sky: THREE.Object3D;
   private chunks: ChunkManager;
   private perf = new PerfMonitor();
-  private minimap = new Minimap();
+  /** GPS : marqueur et itinéraire, partagés par la mini-carte et la grande carte. */
+  private nav = new Navigation();
+  private minimap = new Minimap(this.nav);
   /** Grande carte (touche M) : le jeu est en pause pendant qu'elle est ouverte. */
-  private bigMap = new BigMap({ onToggle: open => this.setPaused(open) });
+  private bigMap = new BigMap(this.nav, { onToggle: open => this.setPaused(open) });
   private paused = false;
   private hole: THREE.Vector2;
   private dry = new THREE.Vector3(2, 0.1, 10);
@@ -99,6 +102,7 @@ export class Game {
       this.sky.position.copy(p);
       this.view.update(dt, p, model.rotation.y, moving, this.physics, collider);
       this.minimap.update(p.x, p.z, this.view.yaw, model.rotation.y, dt);
+      this.nav.update(p.x, p.z, dt);
       this.bigMap.update(dt, p.x, p.z, model.rotation.y);
       // Les ombres suivent le joueur : indispensable pour une grande carte.
       this.sun.position.set(p.x + 40, 60, p.z + 25);

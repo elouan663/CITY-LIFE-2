@@ -1,10 +1,13 @@
-// Grande carte (touche M) : toute l'île, zoom à la molette, déplacement par glisser avec le clic gauche.
+// Grande carte (touche M) : toute l'île, zoom à la molette, déplacement par glisser avec le clic gauche,
+// et clic gauche = marqueur GPS (un seul à la fois). Le calcul du trajet est dans world/map/navigation.ts.
 // Le dessin est dans BigMapRenderer.ts ; il utilise les mêmes données que la mini-carte (MapPainter.ts).
 //
 // Pendant que la carte est ouverte, le jeu est en pause (voir Game.ts) : le personnage ne bouge plus et sa position est conservée.
 import { BigMapRenderer, screenToWorld, type BigMapView } from './BigMapRenderer';
 import { mapMeta, whenMapImage } from './mapImage';
 import { zoneAt } from '../world/map/zones';
+import { formatDistance, type Navigation } from '../world/map/navigation';
+import { MARKER_COLOR } from './gpsDraw';
 
 const MAX_SCALE = 1; // pixels CSS par mètre : au-delà, le fond (2 m par pixel) devient trop grossier
 const ZOOM_BUTTON = 1.6;
@@ -32,7 +35,22 @@ const CSS = `
 #bigmap .bm-tools{position:absolute;right:12px;top:12px;display:flex;gap:6px}
 #bigmap button{font:inherit;color:#e8eef5;cursor:pointer;padding:6px 11px;border-radius:9px;background:rgba(10,16,26,.82);border:1px solid rgba(255,255,255,.16);font-size:12px;font-weight:700;transition:background .15s}
 #bigmap button:hover{background:rgba(40,56,80,.92)}
-@media (max-width:760px){#bigmap .bm-hint{display:none}}
+#bigmap .bm-card{position:absolute;left:14px;top:56px;width:250px;padding:12px 13px;border-radius:12px;background:rgba(14,10,26,.88);border:1px solid rgba(147,51,234,.7);
+  box-shadow:0 8px 26px rgba(0,0,0,.5);display:none;animation:bm-pop .28s cubic-bezier(.2,.9,.3,1.3)}
+@keyframes bm-pop{from{opacity:0;transform:translateY(-6px) scale(.96)}to{opacity:1;transform:none}}
+#bigmap .bm-card h3{margin:0 0 8px;font-size:11px;font-weight:800;letter-spacing:.16em;text-transform:uppercase;color:#c9a7ff;display:flex;align-items:center;gap:7px}
+#bigmap .bm-card h3 i{width:10px;height:10px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:${MARKER_COLOR};border:1.5px solid #fff}
+#bigmap .bm-row{display:flex;justify-content:space-between;gap:10px;font-size:12.5px;padding:3px 0;border-bottom:1px solid rgba(255,255,255,.07)}
+#bigmap .bm-row span{color:#a99cc4}
+#bigmap .bm-row b{font-weight:700;text-align:right;font-variant-numeric:tabular-nums}
+#bigmap .bm-gps{margin-top:9px;padding:9px 10px;border-radius:9px;background:rgba(147,51,234,.18);border:1px solid rgba(147,51,234,.55)}
+#bigmap .bm-gps.bm-warn{background:rgba(255,176,32,.12);border-color:rgba(255,176,32,.55)}
+#bigmap .bm-dist{font-size:24px;font-weight:800;color:#fff;line-height:1.1}
+#bigmap .bm-gps-title{font-size:12.5px;font-weight:700;margin-top:2px}
+#bigmap .bm-gps-detail{font-size:11.5px;line-height:1.4;color:#d4cbe6;margin-top:3px}
+#bigmap .bm-del{margin-top:10px;width:100%;border-color:rgba(255,90,77,.65);background:rgba(255,90,77,.15)}
+#bigmap .bm-del:hover{background:rgba(255,90,77,.32)}
+@media (max-width:760px){#bigmap .bm-hint{display:none}#bigmap .bm-card{width:210px}}
 `;
 
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
@@ -47,6 +65,11 @@ export class BigMap {
   private panel = document.createElement('div');
   private canvas = document.createElement('canvas');
   private cursorChip = document.createElement('div');
+  // Fiche de la destination
+  private card = document.createElement('div');
+  private rowZone = document.createElement('b'); private rowCoords = document.createElement('b');
+  private gps = document.createElement('div'); private gpsDist = document.createElement('div');
+  private gpsTitle = document.createElement('div'); private gpsDetail = document.createElement('div');
   private ctx: CanvasRenderingContext2D;
   private renderer: BigMapRenderer;
 
@@ -60,10 +83,11 @@ export class BigMap {
   private anchor: { sx: number; sy: number; wx: number; wz: number } | null = null;
   private drag: { x: number; y: number; cx: number; cz: number; moved: boolean } | null = null;
   private time = 0; private sincePulse = 0;
+  private pin = 1; private seenVersion = -1;
   private dirty = true;
   private player = { x: 2, z: 10, facing: 0 };
 
-  constructor(private hooks: BigMapHooks) {
+  constructor(private nav: Navigation, private hooks: BigMapHooks) {
     const style = document.createElement('style'); style.textContent = CSS; document.head.appendChild(style);
     this.root.id = 'bigmap';
     this.root.setAttribute('role', 'dialog'); this.root.setAttribute('aria-label', 'Grande carte'); this.root.setAttribute('aria-hidden', 'true');
@@ -73,7 +97,7 @@ export class BigMap {
     const title = document.createElement('div'); title.className = 'bm-chip bm-title';
     const b = document.createElement('b'); b.textContent = 'City Life 2.0'; title.append('Carte · ', b);
     const hint = document.createElement('div'); hint.className = 'bm-chip bm-hint';
-    hint.textContent = 'Molette : zoom · Clic gauche maintenu : déplacer · M ou Échap : fermer';
+    hint.textContent = 'Clic : placer le marqueur GPS · Molette : zoom · Glisser : déplacer · M ou Échap : fermer';
     this.cursorChip.className = 'bm-chip bm-cursor';
     const tools = document.createElement('div'); tools.className = 'bm-tools';
     for (const [id, label, aria] of [['zoom-in', '+', 'Zoom avant'], ['zoom-out', '−', 'Zoom arrière'], ['me', 'Ma position', 'Centrer sur ma position'], ['close', '✕', 'Fermer la carte']]) {
@@ -81,7 +105,8 @@ export class BigMap {
       btn.addEventListener('mousedown', e => e.preventDefault()); // le bouton ne garde pas le focus : le clavier reste au jeu
       tools.appendChild(btn);
     }
-    this.panel.append(this.canvas, title, tools, hint, this.cursorChip);
+    this.buildCard();
+    this.panel.append(this.canvas, title, tools, hint, this.cursorChip, this.card);
     this.root.appendChild(this.panel);
     document.body.appendChild(this.root);
 
@@ -92,7 +117,7 @@ export class BigMap {
     tools.addEventListener('click', e => { const btn = (e.target as HTMLElement).closest('button'); if (btn) this.act(btn.dataset.act!); });
     this.canvas.addEventListener('pointerdown', e => this.onDown(e));
     this.canvas.addEventListener('pointermove', e => this.onMove(e));
-    this.canvas.addEventListener('pointerup', () => this.endDrag());
+    this.canvas.addEventListener('pointerup', e => this.onUp(e));
     this.canvas.addEventListener('pointercancel', () => this.endDrag());
     this.canvas.addEventListener('pointerleave', () => { if (!this.drag) this.cursorChip.textContent = ''; });
     this.canvas.addEventListener('wheel', e => this.onWheel(e), { passive: false });
@@ -118,6 +143,7 @@ export class BigMap {
     this.resetView();
     void this.root.offsetWidth; // la transition démarre d'un état stable
     this.root.classList.add('bm-show');
+    this.refreshCard();
     this.hooks.onToggle(true);
   }
   close() {
@@ -210,13 +236,22 @@ export class BigMap {
   }
   private onMove(e: PointerEvent) {
     const [x, y] = this.pointer(e);
-    if (this.drag) {
-      this.drag.moved = true;
+    if (this.drag && !this.drag.moved && Math.hypot(x - this.drag.x, y - this.drag.y) > 4) this.drag.moved = true; // en deçà de 4 px, c'est un clic
+    if (this.drag?.moved) {
       this.cx = this.drag.cx - (x - this.drag.x) / this.scale; this.cz = this.drag.cz - (y - this.drag.y) / this.scale;
       this.clampCenter(); this.dirty = true;
     }
     const [wx, wz] = screenToWorld(this.view(), x, y), zone = zoneAt(wx, wz);
     this.cursorChip.textContent = `X ${Math.round(wx)} · Z ${Math.round(wz)}${zone ? ' · ' + zone.name : ''}`;
+  }
+  private onUp(e: PointerEvent) {
+    const d = this.drag;
+    this.endDrag();
+    if (!d || d.moved || e.button !== 0) return; // un glisser déplace la carte, il ne place rien
+    // Clic simple : la destination est ici (le marqueur précédent est déplacé : un seul marqueur actif).
+    const [x, y] = this.pointer(e), [wx, wz] = screenToWorld(this.view(), x, y);
+    this.nav.setWaypoint(wx, wz);
+    this.pin = 0; this.dirty = true;
   }
   private endDrag() {
     this.drag = null;
@@ -250,10 +285,41 @@ export class BigMap {
       this.dirty = true;
     }
     this.clampCenter();
+    if (this.pin < 1) { this.pin = Math.min(1, this.pin + dt / 0.55); this.dirty = true; } // animation de pose de l'épingle
+    if (this.nav.version !== this.seenVersion) { this.seenVersion = this.nav.version; this.dirty = true; this.refreshCard(); }
     // La pulsation autour du joueur anime la carte : une dizaine d'images par seconde suffisent.
     if (this.sincePulse > 0.08) { this.sincePulse = 0; this.dirty = true; }
     if (!this.dirty) return;
     this.dirty = false;
-    this.renderer.draw(this.view(), { player: this.player, time: this.time });
+    this.renderer.draw(this.view(), { player: this.player, time: this.time, waypoint: this.nav.waypoint, route: this.nav.route, pin: this.pin });
+  }
+
+  // ---- Fiche de la destination ----
+  private buildCard() {
+    const head = document.createElement('h3'); head.append(document.createElement('i'), 'Destination GPS');
+    const row = (label: string, value: HTMLElement) => { const r = document.createElement('div'); r.className = 'bm-row'; const l = document.createElement('span'); l.textContent = label; r.append(l, value); return r; };
+    this.card.className = 'bm-card';
+    this.gps.className = 'bm-gps'; this.gpsDist.className = 'bm-dist'; this.gpsTitle.className = 'bm-gps-title'; this.gpsDetail.className = 'bm-gps-detail';
+    this.gps.append(this.gpsDist, this.gpsTitle, this.gpsDetail);
+    const del = document.createElement('button'); del.type = 'button'; del.className = 'bm-del'; del.textContent = 'Supprimer le GPS';
+    del.addEventListener('mousedown', e => e.preventDefault());
+    del.addEventListener('click', () => this.nav.clear());
+    this.card.append(head, row('Zone', this.rowZone), row('Position', this.rowCoords), this.gps, del);
+  }
+  private refreshCard() {
+    const wp = this.nav.waypoint;
+    this.card.style.display = wp ? 'block' : 'none';
+    if (!wp) return;
+    const zone = zoneAt(wp.x, wp.z);
+    this.rowZone.textContent = zone ? (zone.status === 'planned' ? `${zone.name} (réservé)` : zone.name) : 'Hors zone';
+    this.rowCoords.textContent = `X ${Math.round(wp.x)} · Z ${Math.round(wp.z)}`;
+    const msg = this.nav.message, remaining = this.nav.remaining;
+    this.gps.style.display = msg ? 'block' : 'none';
+    this.gps.classList.toggle('bm-warn', msg?.tone === 'warn');
+    this.gpsDist.textContent = remaining !== null ? formatDistance(remaining) : '';
+    this.gpsDist.style.display = remaining !== null ? 'block' : 'none';
+    this.gpsTitle.textContent = msg?.title ?? '';
+    this.gpsDetail.textContent = msg?.detail ?? '';
+    this.gpsDetail.style.display = msg?.detail ? 'block' : 'none';
   }
 }

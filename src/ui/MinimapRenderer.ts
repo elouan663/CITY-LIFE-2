@@ -4,7 +4,9 @@
 // La carte est tournée pour que la direction de la caméra soit toujours vers le haut (comme dans GTA).
 // Repère du jeu : x vers l'est, z vers le sud ; le nord est donc vers les z négatifs.
 // Le fond, la ville, les routes et les zones sont dessinés par MapPainter, comme sur la grande carte.
+import type { Route } from '../world/map/roadGraph';
 import { DEEP_SEA, MapPainter, type Bounds, type MapMeta } from './MapPainter';
+import { MARKER_COLOR, drawPin } from './gpsDraw';
 
 export type { MapMeta } from './MapPainter';
 
@@ -20,6 +22,8 @@ export interface MinimapView {
   /** Demi-largeur de la zone visible, en mètres. */
   range: number;
   zones: boolean;
+  /** GPS (facultatif) : trajet s'il existe, et destination ; sans trajet, la direction de la destination reste indiquée. */
+  gps?: { route: Route | null; waypoint: { x: number; z: number } | null };
 }
 
 export class MinimapRenderer {
@@ -47,12 +51,14 @@ export class MinimapRenderer {
     if (v.zones) painter.drawZoneFills(ctx, zoneArea);
     painter.buildings(ctx, scale);
     painter.drawRoads(ctx, roads, scale);
+    if (v.gps?.route) painter.drawRoute(ctx, v.gps.route, scale, Math.max(3.2, S * 0.017));
     if (v.zones) painter.drawZoneOutlines(ctx, zoneArea, scale);
 
     // Ce qui suit est dessiné à l'écran, sans rotation.
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     if (v.zones) this.drawZoneNames(v, zoneArea, scale, cos, sin);
     this.drawCone(S);
+    if (v.gps?.waypoint) this.drawWaypoint(S, scale, cos, sin, v);
     this.drawPlayer(S, Math.PI - v.facing + v.yaw);
     this.drawScale(S, scale);
     this.drawNorth(S, v.yaw);
@@ -97,6 +103,33 @@ export class MinimapRenderer {
     ctx.lineWidth = Math.max(1.5, S * 0.012); ctx.lineJoin = 'round'; ctx.strokeStyle = '#ffffff'; ctx.stroke();
     ctx.restore();
   }
+  /** Destination : épingle violette sur la carte, ou flèche collée au bord qui indique sa direction quand elle est hors de vue. */
+  private drawWaypoint(S: number, scale: number, cos: number, sin: number, v: MinimapView) {
+    const { ctx } = this, wp = v.gps!.waypoint!;
+    const dx = wp.x - v.x, dz = wp.z - v.z;
+    const sx = S / 2 + scale * (dx * cos - dz * sin), sy = S / 2 + scale * (dx * sin + dz * cos);
+    const margin = S * 0.1;
+    if (sx >= margin && sx <= S - margin && sy >= margin * 1.9 && sy <= S - margin) { drawPin(ctx, sx, sy, S * 0.13); return; }
+    const angle = Math.atan2(sy - S / 2, sx - S / 2), k = (S / 2 - margin * 0.85) / Math.max(Math.abs(Math.cos(angle)), Math.abs(Math.sin(angle)));
+    const L = S * 0.055;
+    let ax = S / 2 + Math.cos(angle) * k, ay = S / 2 + Math.sin(angle) * k;
+    // Si la destination est dans la direction du nord, la flèche se glisserait sous la pastille « N » : on la décale le long du bord.
+    const rN = Math.max(9, S * 0.058), inset = rN + S * 0.012, nd = [Math.sin(v.yaw), -Math.cos(v.yaw)], kN = (S / 2 - inset) / Math.max(Math.abs(nd[0]), Math.abs(nd[1]));
+    const nx = S / 2 + nd[0] * kN, ny = S / 2 + nd[1] * kN;
+    if (Math.hypot(ax - nx, ay - ny) < rN * 2.6) {
+      const side = (ax - nx) * -Math.sin(angle) + (ay - ny) * Math.cos(angle) >= 0 ? 1 : -1;
+      ax = Math.min(S - margin * 0.5, Math.max(margin * 0.5, ax - Math.sin(angle) * side * rN * 2.8));
+      ay = Math.min(S - margin * 0.5, Math.max(margin * 0.5, ay + Math.cos(angle) * side * rN * 2.8));
+    }
+    ctx.save();
+    ctx.translate(ax, ay); ctx.rotate(angle + Math.PI / 2);
+    ctx.beginPath(); ctx.moveTo(0, -L); ctx.lineTo(L * 0.95, L * 0.75); ctx.lineTo(0, L * 0.35); ctx.lineTo(-L * 0.95, L * 0.75); ctx.closePath();
+    ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = S * 0.02;
+    ctx.fillStyle = MARKER_COLOR; ctx.fill();
+    ctx.shadowBlur = 0; ctx.lineWidth = Math.max(1.5, S * 0.012); ctx.lineJoin = 'round'; ctx.strokeStyle = '#fff'; ctx.stroke();
+    ctx.restore();
+  }
+
   private drawNorth(S: number, yaw: number) {
     const { ctx } = this, r = Math.max(9, S * 0.058), inset = r + S * 0.012;
     // Le nord tourne avec la carte ; on le place sur le bord du carré.
